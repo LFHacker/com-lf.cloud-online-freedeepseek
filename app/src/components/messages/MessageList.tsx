@@ -144,13 +144,17 @@ export const MessageList = ({
   /**
    * 从聊天记录搜索跳过来：定位到命中的那条消息并短暂高亮。
    *
-   * 两件容易做错的事：
+   * 三件容易做错的事：
    *  · 必须先把 sticky 关掉 —— 否则"内容一增高就回到底部"的逻辑会把刚才的定位立刻抹掉
    *  · 高亮的定时器不能用 effect 的 cleanup 收尾：这里 clearReveal() 会让 effect
-   *    立刻重跑并执行 cleanup，结果是"刚加上就摘掉"。所以定时器放 ref 里自己管。
+   *    立刻重跑并执行 cleanup，结果是"刚加上就摘掉"。所以定时器放 ref 里自己管
+   *  · 命中的可能是**被切掉的旧版本**（重答、编辑前的回答）：它们还在会话里、只是
+   *    不在当前分支上，所以找不到元素时先切到那个版本再重试一次，别让用户点了个寂寞
    */
   const reveal = useReveal((state) => state.target)
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 哪一个目标已经试过"切版本"了（换目标时自然失效） */
+  const revealTriedRef = useRef(0)
   useEffect(() => {
     if (!reveal || reveal.sessionId !== session.id) {
       return
@@ -159,8 +163,15 @@ export const MessageList = ({
     const element = host?.querySelector<HTMLElement>(
       `[data-message-id="${CSS.escape(reveal.messageId)}"]`
     )
-    // 目标已经不在了（会话被改过、或消息在未选中的分支里）：放弃，别让用户干等
-    if (!element || Date.now() - reveal.at > REVEAL_TTL_MS) {
+    if (!element) {
+      const inTree = session.messages.some((message) => message.id === reveal.messageId)
+      const expired = Date.now() - reveal.at > REVEAL_TTL_MS
+      // 消息在这条会话里、但不在当前分支：切过去（只试一次，避免来回切）
+      if (inTree && !expired && revealTriedRef.current !== reveal.at) {
+        revealTriedRef.current = reveal.at
+        selectMessageVersion(session.id, reveal.messageId)
+        return
+      }
       clearReveal()
       return
     }
@@ -176,7 +187,7 @@ export const MessageList = ({
     }, 1800)
     scrollTopRef.current = scrollRef.current?.scrollTop ?? 0
     clearReveal()
-  }, [reveal, session.id])
+  }, [reveal, session.id, session.messages])
 
   const lastIndex = messages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)

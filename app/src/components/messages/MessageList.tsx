@@ -6,6 +6,7 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { selectMessageVersion } from '../../services/chat/store.js'
+import { clearReveal, REVEAL_TTL_MS, useReveal } from '../../services/chat/reveal.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
@@ -139,6 +140,43 @@ export const MessageList = ({
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
   }, [isMobile, scrollToBottom])
+
+  /**
+   * 从聊天记录搜索跳过来：定位到命中的那条消息并短暂高亮。
+   *
+   * 两件容易做错的事：
+   *  · 必须先把 sticky 关掉 —— 否则"内容一增高就回到底部"的逻辑会把刚才的定位立刻抹掉
+   *  · 高亮的定时器不能用 effect 的 cleanup 收尾：这里 clearReveal() 会让 effect
+   *    立刻重跑并执行 cleanup，结果是"刚加上就摘掉"。所以定时器放 ref 里自己管。
+   */
+  const reveal = useReveal((state) => state.target)
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (!reveal || reveal.sessionId !== session.id) {
+      return
+    }
+    const host = contentRef.current
+    const element = host?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(reveal.messageId)}"]`
+    )
+    // 目标已经不在了（会话被改过、或消息在未选中的分支里）：放弃，别让用户干等
+    if (!element || Date.now() - reveal.at > REVEAL_TTL_MS) {
+      clearReveal()
+      return
+    }
+    stickyRef.current = false
+    element.scrollIntoView({ block: 'center' })
+    element.classList.add(styles.reveal)
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current)
+    }
+    revealTimerRef.current = setTimeout(() => {
+      element.classList.remove(styles.reveal)
+      revealTimerRef.current = null
+    }, 1800)
+    scrollTopRef.current = scrollRef.current?.scrollTop ?? 0
+    clearReveal()
+  }, [reveal, session.id])
 
   const lastIndex = messages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)

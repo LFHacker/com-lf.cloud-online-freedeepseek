@@ -19,6 +19,7 @@ import { initAuth, useAuth } from '../services/auth/store.js'
 import { loadIpLocation } from '../services/geo.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { MemoryDialog } from '../components/memory/MemoryDialog.js'
+import { HistorySearchDialog } from '../components/search/HistorySearchDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { onUploadNotice } from '../services/attachments.js'
@@ -185,6 +186,8 @@ export const App = () => {
       </div>
       <SettingsDialog />
       <MemoryDialog />
+      {/* 聊天记录搜索：全局弹窗，侧栏与移动端顶栏都能唤起 */}
+      <HistorySearchDialog />
       {/* 更新提示：启动时若发现新版本自动弹出，与当前在哪个页面无关 */}
       <UpdateDialog />
       {/* 图片全屏查看：替代 window.open，保证有明确的关闭入口 */}

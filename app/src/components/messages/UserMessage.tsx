@@ -64,7 +64,11 @@ export const UserMessage = memo(function UserMessage({
   }
 
   return (
-    <div className={clsx(styles.container, isFirst && styles.isFirst)}>
+    <div
+      className={clsx(styles.container, isFirst && styles.isFirst)}
+      /* 聊天记录搜索跳转靠它定位（见 MessageList 的 reveal 逻辑） */
+      data-message-id={message.id}
+    >
       {message.files.length > 0 ? (
         <div
           className={clsx(

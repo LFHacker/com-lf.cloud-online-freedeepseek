@@ -1,7 +1,14 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconDataOutline16, IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../base/icons.js'
+import {
+  IconDataOutline16,
+  IconPanelLeftOutline16,
+  IconSearchOutline16,
+  IconSettingsOutline16,
+  NewChatIcon,
+} from '../base/icons.js'
+import { openHistorySearch } from '../../services/search/historySearchState.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -74,6 +81,18 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           <NewChatIcon />
         </span>
         {t('newChat')}
+      </button>
+      {/* 搜索聊天记录：做成输入框的样子，点开后才真正输入（弹窗里自动聚焦） */}
+      <button
+        type="button"
+        className={styles.searchEntry}
+        onClick={() => {
+          openHistorySearch()
+          closeMobileSider()
+        }}
+      >
+        <IconSearchOutline16 />
+        <span>{t('historySearchTitle')}</span>
       </button>
       <div className={styles.listWrap}>
         <div className={styles.list}>

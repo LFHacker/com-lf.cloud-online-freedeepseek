@@ -35,3 +35,31 @@
   margin: 0 auto;
   padding-bottom: 24px;
 }
+
+/*
+ * 从聊天记录搜索跳转过来时的短暂高亮。
+ * 只改背景不改变布局 —— 加 padding/margin 会让周围消息跳一下，
+ * 反而让人找不到"刚才那一条"。
+ */
+.reveal {
+  border-radius: 12px;
+  animation: revealFlash 1.8s ease-out both;
+}
+
+@keyframes revealFlash {
+  0%,
+  55% {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    animation: none;
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}

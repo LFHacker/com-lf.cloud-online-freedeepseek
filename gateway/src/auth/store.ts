@@ -315,6 +315,126 @@ const collectMessageFileIds = (message: unknown): string[] => {
   return [...ids]
 }
 
+/** 索引里的一条消息（内部形态：额外地存了一份小写副本，检索时不必反复转换 40 MB 文本） */
+type HistoryEntry = {
+  sessionId: string
+  title: string
+  messageId: string
+  role: 'user' | 'assistant'
+  text: string
+  lower: string
+  createdAt: number
+  updatedAt: number
+}
+
+/** 搜索结果（对外形态：只带够界面用的字段） */
+export type HistoryHit = {
+  sessionId: string
+  sessionTitle: string
+  messageId: string
+  role: 'user' | 'assistant'
+  snippet: string
+  createdAt: number
+  updatedAt: number
+}
+
+/**
+ * 单条消息进索引的正文上限。
+ * 它只影响"能不能搜到"，不影响会话本身的存储 —— 截断是为了防止
+ * 某条超长粘贴把整个索引撑到几百 MB。
+ */
+const HISTORY_ENTRY_MAX_CHARS = 4000
+
+/**
+ * 从会话 payload 里抽出可搜索的消息。
+ *
+ * 只取**用户看得见的正文**：用户的 `content`、助手回答里的文本块。
+ * 思考块不进索引 —— 它在界面上默认折叠，搜出来一条"看得见却点不开"的结果
+ * 比搜不到更糟。附件名也不进：用户不会用文件名去搜聊天记录。
+ */
+const extractHistoryEntries = (
+  sessionId: string,
+  title: string,
+  payload: string,
+  updatedAt: number
+): HistoryEntry[] => {
+  if (!payload || payload.length > 8 * 1024 * 1024) {
+    return []
+  }
+  let parsed: { messages?: unknown }
+  try {
+    parsed = JSON.parse(payload) as { messages?: unknown }
+  } catch {
+    return []
+  }
+  const messages = Array.isArray(parsed.messages) ? parsed.messages : []
+  const entries: HistoryEntry[] = []
+  for (const raw of messages) {
+    const message = raw as {
+      id?: unknown
+      role?: unknown
+      content?: unknown
+      blocks?: unknown
+      createdAt?: unknown
+    }
+    if (typeof message?.id !== 'string') {
+      continue
+    }
+    const createdAt = Number(message.createdAt ?? 0) || updatedAt
+    if (message.role === 'user') {
+      const text = typeof message.content === 'string' ? message.content : ''
+      const body = text.slice(0, HISTORY_ENTRY_MAX_CHARS).trim()
+      if (body) {
+        entries.push({
+          sessionId,
+          title,
+          messageId: message.id,
+          role: 'user',
+          text: body,
+          lower: body.toLowerCase(),
+          createdAt,
+          updatedAt,
+        })
+      }
+      continue
+    }
+    if (message.role !== 'assistant' || !Array.isArray(message.blocks)) {
+      continue
+    }
+    const text = message.blocks
+      .filter(
+        (block): block is { type: 'text'; text: string } =>
+          Boolean(block) && (block as { type?: unknown }).type === 'text'
+      )
+      .map((block) => (typeof block.text === 'string' ? block.text : ''))
+      .join('\n')
+      .slice(0, HISTORY_ENTRY_MAX_CHARS)
+      .trim()
+    if (text) {
+      entries.push({
+        sessionId,
+        title,
+        messageId: message.id,
+        role: 'assistant',
+        text,
+        lower: text.toLowerCase(),
+        createdAt,
+        updatedAt,
+      })
+    }
+  }
+  return entries
+}
+
+/** 命中位置前后截一段：结果列表里看到的是上下文，不是整段几百字 */
+const buildSnippet = (text: string, lower: string, terms: string[]): string => {
+  const positions = terms.map((term) => lower.indexOf(term)).filter((index) => index >= 0)
+  const at = positions.length > 0 ? Math.min(...positions) : 0
+  const start = Math.max(0, at - 40)
+  const end = Math.min(text.length, at + 140)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+}
+
 /** 新建用户 id：`u_` + 16 位十六进制，可安全用作目录名 */
 const newUserId = (): string => `u_${randomBytes(8).toString('hex')}`
 
@@ -899,7 +1019,13 @@ export class AuthStore {
      * 被"取较新者"拒绝的旧 payload 带的是旧附件列表，拿它去覆盖引用，
      * 会把仍被新版本引用的附件记成零引用 —— 随后 GC 就会删还在用的文件。
      */
-    const accepted: Array<{ id: string; fileIds: string[] }> = []
+    const accepted: Array<{
+        id: string
+        fileIds: string[]
+        title: string
+        payload: string
+        updatedAt: number
+      }> = []
     this.db.exec('begin')
     try {
       for (const session of sessions) {
@@ -920,6 +1046,9 @@ export class AuthStore {
           accepted.push({
             id: session.id,
             fileIds: session.fileIds ?? collectPayloadFileIds(session.payload),
+            title: session.title,
+            payload: session.payload,
+            updatedAt: session.updatedAt,
           })
         }
       }
@@ -929,6 +1058,19 @@ export class AuthStore {
       throw error
     }
     const refs = accepted.length > 0 ? this.writeRefs(userId, accepted) : 0
+    /**
+     * 搜索索引跟着更新。只在**索引已经建立过**时做 —— 从不用搜索的人
+     * 不该为它付解析成本（批量导入几千条会话时这个差别很明显）。
+     */
+    if (this.history.has(userId)) {
+      for (const session of accepted) {
+        this.reindexSession(userId, session.id, {
+          title: session.title,
+          payload: session.payload,
+          updatedAt: session.updatedAt,
+        })
+      }
+    }
     return { written, skipped: sessions.length - written, refs }
   }
 
@@ -1026,6 +1168,8 @@ export class AuthStore {
         )
       }
     }
+    // 索引跟着追加这条（否则刚发的话搜不到，得等下次整体重建）
+    this.reindexSession(userId, sessionId)
     return { ok: true, updatedAt, idempotent: false }
   }
 
@@ -1090,6 +1234,8 @@ export class AuthStore {
       this.db.exec('rollback')
       throw error
     }
+    // 删掉了就不该再被搜到（索引里留着会造成"点进去一片空白"）
+    this.dropFromHistory(userId, sessionId)
   }
 
   /**
@@ -1161,6 +1307,139 @@ export class AuthStore {
       .prepare('select payload, updated_at from user_sessions where user_id = ? and session_id = ?')
       .get(userId, sessionId) as { payload: string; updated_at: number } | undefined
     return row ? { payload: row.payload, updatedAt: row.updated_at } : null
+  }
+
+  // ── 聊天记录搜索 ────────────────────────────────────────
+
+  /**
+   * 按用户缓存的全文索引：userId → (sessionId → 该会话的消息条目)。
+   *
+   * 为什么要缓存：搜索要覆盖**全部**历史会话，而会话正文存在 payload 的 JSON 里。
+   * 每次搜索都重新解析 1015 条会话（线上实测 68.7 MB）要 1 秒以上，用户会以为卡死。
+   * 所以首次搜索建一次、之后按会话增量维护（发消息、改标题、删会话都只动那一条）。
+   *
+   * 内存代价：只存消息正文，不存思考块与结构，约几十 MB；单条正文截断到
+   * `HISTORY_ENTRY_MAX_CHARS`，避免一条超长粘贴把索引撑爆。
+   */
+  private history = new Map<string, Map<string, HistoryEntry[]>>()
+
+  /** 建索引（首次搜索时调用一次）；之后靠增量维护 */
+  private historyFor(userId: string): Map<string, HistoryEntry[]> {
+    const cached = this.history.get(userId)
+    if (cached) {
+      return cached
+    }
+    const startedAt = Date.now()
+    const bySession = new Map<string, HistoryEntry[]>()
+    const rows = this.db
+      .prepare('select session_id, title, payload, updated_at from user_sessions where user_id = ?')
+      .all(userId) as Array<{
+      session_id: string
+      title: string
+      payload: string
+      updated_at: number
+    }>
+    for (const row of rows) {
+      const entries = extractHistoryEntries(
+        row.session_id,
+        row.title,
+        row.payload,
+        row.updated_at
+      )
+      if (entries.length > 0) {
+        bySession.set(row.session_id, entries)
+      }
+    }
+    this.history.set(userId, bySession)
+    console.log(
+      `[gateway] 聊天记录索引已建立：${bySession.size} 个会话，${Date.now() - startedAt}ms`
+    )
+    return bySession
+  }
+
+  /**
+   * 重算某条会话在索引里的条目（只在索引已建立时生效，否则等首次搜索整体构建）。
+   * 批量写入时调用方已经把 payload 拿在手上，直接传进来省一次查询与解析。
+   */
+  private reindexSession(
+    userId: string,
+    sessionId: string,
+    known?: { title: string; payload: string; updatedAt: number }
+  ): void {
+    const bySession = this.history.get(userId)
+    if (!bySession) {
+      return
+    }
+    let data = known ?? null
+    if (!data) {
+      const row = this.db
+        .prepare(
+          'select title, payload, updated_at from user_sessions where user_id = ? and session_id = ?'
+        )
+        .get(userId, sessionId) as
+        | { title: string; payload: string; updated_at: number }
+        | undefined
+      data = row ? { title: row.title, payload: row.payload, updatedAt: row.updated_at } : null
+    }
+    if (!data) {
+      bySession.delete(sessionId)
+      return
+    }
+    const entries = extractHistoryEntries(sessionId, data.title, data.payload, data.updatedAt)
+    if (entries.length > 0) {
+      bySession.set(sessionId, entries)
+    } else {
+      bySession.delete(sessionId)
+    }
+  }
+
+  /** 删会话时把它的条目从索引里摘掉 */
+  private dropFromHistory(userId: string, sessionId: string): void {
+    this.history.get(userId)?.delete(sessionId)
+  }
+
+  /**
+   * 搜索聊天记录。
+   *
+   * 规则（对齐官方 C 端的直觉）：空格分隔的多个词是**与**关系，
+   * 大小写不敏感，中文按子串匹配（不做分词 —— 分词对短查询反而漏结果）。
+   * 只返回命中的消息本身，按时间倒序；会话标题变化由增量维护保证。
+   */
+  searchHistory(
+    userId: string,
+    query: string,
+    limit = 50
+  ): { total: number; results: HistoryHit[] } {
+    const terms = query
+      .toLowerCase()
+      .split(/\s+/u)
+      .filter(Boolean)
+      .slice(0, 6)
+    if (terms.length === 0) {
+      return { total: 0, results: [] }
+    }
+    const bySession = this.historyFor(userId)
+    const hits: HistoryEntry[] = []
+    for (const entries of bySession.values()) {
+      for (const entry of entries) {
+        if (terms.every((term) => entry.lower.includes(term))) {
+          hits.push(entry)
+        }
+      }
+    }
+    hits.sort((left, right) => right.createdAt - left.createdAt)
+    return {
+      total: hits.length,
+      results: hits.slice(0, Math.min(Math.max(limit, 1), 100)).map((entry) => ({
+        sessionId: entry.sessionId,
+        sessionTitle: entry.title,
+        messageId: entry.messageId,
+        role: entry.role,
+        snippet: buildSnippet(entry.text, entry.lower, terms),
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      })),
+    }
   }
 
   // ── 附件引用与回收（阶段 3） ──────────────────────────

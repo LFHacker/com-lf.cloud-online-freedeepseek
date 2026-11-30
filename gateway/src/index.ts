@@ -41,7 +41,7 @@ import { estimateCost, isPeakNow, offPeakTable, readPriceTable } from './usage/c
  * 网关版本。1.2.x 起：会话同步进入「云端为主」阶段 2（分页游标 + pinned + 墓碑优先）
  * 与阶段 3（附件引用计数 + 回收）。/health 里能看到它，用来确认线上跑的是哪份代码。
  */
-const VERSION = '1.2.3'
+const VERSION = '1.2.4'
 const PORT = Number(process.env.PORT ?? 8787)
 /** 默认只监听环回：前面由 Caddy 做 TLS 与反代 */
 const HOST = process.env.HOST ?? '127.0.0.1'
@@ -1648,6 +1648,48 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     } catch (error) {
       console.warn('[gateway] 引用重建失败:', error instanceof Error ? error.message : error)
       json(res, 500, { ok: false, error: 'rebuild_failed', message: '引用重建失败' })
+    }
+    return
+  }
+
+  /**
+   * 聊天记录搜索：在**全部历史会话**里查找"我说过或 AI 说过"的正文。
+   *
+   * 为什么放在服务端：客户端是"云端为主"的 —— 手机上只缓存打开过的会话，
+   * 本地搜必然漏掉大部分历史。服务端有全量 payload，索引在内存里增量维护，
+   * 首次搜索建一次（上千会话 1 秒内），之后是毫秒级。
+   *
+   * GET /sync/search?q=关键词[&limit=50]
+   * 空格分隔的多个词是"与"关系；中文按子串匹配，不做分词。
+   */
+  if (req.method === 'GET' && url.pathname === '/sync/search') {
+    const user = userFromRequest(req)
+    if (!user) {
+      json(res, 401, { ok: false, error: 'unauthorized', message: '登录状态已失效，请重新登录' })
+      return
+    }
+    const query = (url.searchParams.get('q') ?? '').trim()
+    if (query.length === 0) {
+      json(res, 200, { ok: true, query, total: 0, results: [] })
+      return
+    }
+    if (query.length > 200) {
+      json(res, 400, { ok: false, error: 'query_too_long', message: '关键词太长' })
+      return
+    }
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 100)
+    try {
+      const startedAt = Date.now()
+      const found = authStore.searchHistory(user.id, query, limit)
+      const cost = Date.now() - startedAt
+      // 只在真的慢的时候打日志：正常应是个位数毫秒，不该刷屏
+      if (cost > 300) {
+        console.log(`[gateway] 聊天记录搜索耗时 ${cost}ms（命中 ${found.total} 条）`)
+      }
+      json(res, 200, { ok: true, query, limit, ...found })
+    } catch (error) {
+      console.warn('[gateway] 聊天记录搜索失败:', error instanceof Error ? error.message : error)
+      json(res, 500, { ok: false, error: 'search_failed', message: '搜索失败，请稍后重试' })
     }
     return
   }

@@ -1,0 +1,172 @@
+/*
+ * 搜索聊天记录的弹窗。
+ *
+ * Modal 的 .content 自带 380px 宽，单类选择器压不过它 ——
+ * 这里用「同名类写两次」把特异性提到 0,2,0，宽度才稳定生效。
+ */
+.dialog.dialog {
+  width: min(92vw, 640px);
+  max-width: calc(100vw - 24px);
+  padding: 18px 20px 20px;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background-color: var(--dsw-alias-bg-layer-1);
+
+  &:focus-within {
+    border-color: var(--dsw-alias-brand-text);
+  }
+
+  svg {
+    flex-shrink: 0;
+    color: var(--dsw-alias-label-caption);
+  }
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+
+  &::placeholder {
+    color: var(--dsw-alias-label-caption);
+  }
+
+  /* 手机浏览器的原生清理按钮会挤占宽度，我们自己有清空逻辑可用不上的就不显示 */
+  &::-webkit-search-cancel-button,
+  &::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+}
+
+.body {
+  min-height: 96px;
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-caption);
+}
+
+.count {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-caption);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--dsw-alias-brand-text);
+    outline-offset: -2px;
+  }
+}
+
+.itemTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+  font-size: 12px;
+}
+
+.roleMe,
+.roleAi {
+  flex-shrink: 0;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.roleMe {
+  color: var(--dsw-alias-brand-text);
+  background-color: var(--dsw-alias-button-ghost-active-fill);
+}
+
+.roleAi {
+  color: var(--dsw-alias-label-secondary);
+  background-color: var(--dsw-alias-bg-skeleton);
+}
+
+.sessionTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* 命中词用品牌色加粗，不用黄底：深色主题下黄底上的浅字很难认 */
+.mark {
+  background: none;
+  color: var(--dsw-alias-brand-text);
+  font-weight: 600;
+}
